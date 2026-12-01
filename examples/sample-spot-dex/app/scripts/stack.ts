@@ -39,34 +39,31 @@ export type StackOptions = {
 const usdg = (n: number) => parseUnits(String(n), 6);
 const whole = (n: number) => parseUnits(String(n), 18);
 
-// Starting balances on the forks, moved from real holders.
-const OPERATOR_FUNDING: Funding = {
-    usdg: usdg(80_000),
-    usdgEthereum: 0n,
-    weth: POOLS.weth.seedBase,
-    arb: POOLS.arb.seedBase,
-};
-
-const WALLET_FUNDING: Record<WalletId, Funding> = {
+// Starting balances on the forks, moved from real holders. ARB is sized in
+// dollars at the feed price, so the demo LPs can always cover their positions.
+const WALLET_FUNDING: Record<WalletId, Omit<Funding, 'arb'> & { arbUsd: number }> = {
     lena: {
         usdg: usdg(30_000),
         usdgEthereum: usdg(10_000),
         weth: whole(10),
-        arb: whole(50_000),
+        arbUsd: 20_000,
     },
     omar: {
         usdg: usdg(30_000),
         usdgEthereum: usdg(10_000),
         weth: whole(10),
-        arb: whole(50_000),
+        arbUsd: 20_000,
     },
     priya: {
         usdg: usdg(15_000),
         usdgEthereum: usdg(10_000),
         weth: whole(2),
-        arb: whole(10_000),
+        arbUsd: 4_000,
     },
 };
+
+// USDG the operator keeps beyond what seeding both pools takes.
+const OPERATOR_USDG_HEADROOM = usdg(10_000);
 
 // The two LPs start with positions, so routed rewards have someone to go to.
 const STARTING_LIQUIDITY: { who: WalletId; pool: PoolId; usdg: number }[] = [
@@ -107,10 +104,26 @@ export async function startStack(opts: StackOptions) {
     ) as Record<WalletId, Hex>;
     const operator = privateKeyToAccount(operatorKey).address;
 
-    await fund(arb.client, eth.client, operatorKey, OPERATOR_FUNDING);
+    // Seeding takes the feed value of each pool's base side in USDG.
+    const seedUsdg =
+        (await quoteAtFeed(arb.client, POOLS.weth, POOLS.weth.seedBase)) +
+        (await quoteAtFeed(arb.client, POOLS.arb, POOLS.arb.seedBase));
+    const usdgPerArb = await quoteAtFeed(arb.client, POOLS.arb, whole(1));
+
+    await fund(arb.client, eth.client, operatorKey, {
+        usdg: seedUsdg + OPERATOR_USDG_HEADROOM,
+        usdgEthereum: 0n,
+        weth: POOLS.weth.seedBase,
+        arb: POOLS.arb.seedBase,
+    });
 
     for (const id of WALLET_IDS) {
-        await fund(arb.client, eth.client, walletKeys[id], WALLET_FUNDING[id]);
+        const { arbUsd, ...funding } = WALLET_FUNDING[id];
+
+        await fund(arb.client, eth.client, walletKeys[id], {
+            ...funding,
+            arb: (whole(1) * usdg(arbUsd)) / usdgPerArb,
+        });
     }
 
     const op = walletOn(arb.client, operatorKey);
